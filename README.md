@@ -1,77 +1,217 @@
-# LinuxATC — ATC Assistant per Linux / X-Plane 12
+# LinuxATC ✈️
 
-Prototipo end-to-end di un assistente ATC offline per X-Plane 12 su Linux.
-Phraseology ICAO Europa, completamente offline (Whisper + Piper TTS + Ollama).
+**Offline ATC Assistant for X-Plane 12 on Linux**
 
-## Stack
+LinuxATC is an open-source ATC (Air Traffic Control) assistant that runs entirely offline on a Linux server. It connects to X-Plane 12 via UDP, processes pilot voice input with Whisper STT, generates ICAO-compliant ATC responses, and streams synthesized voice back to a Windows client via WebSocket.
 
-| Componente | Tecnologia |
-|---|---|
-| STT | faster-whisper (Whisper large-v3 quantizzato) |
-| TTS | Piper TTS (voce `en_US-lessac-high` o simile) |
-| NLU fallback | Ollama + Mistral 7B |
-| Simulatore | X-Plane 12 via UDP DataRef |
-| Framework | Python 3.11+, asyncio |
+No cloud APIs. No subscriptions. No internet required during flight.
 
-## Setup rapido
+---
 
-```bash
-# 1. Crea virtualenv
-python3 -m venv .venv && source .venv/bin/activate
-
-# 2. Installa dipendenze
-pip install -r requirements.txt
-
-# 3. Installa Piper TTS (binario)
-# https://github.com/rhasspy/piper/releases
-# Scarica piper_linux_x86_64.tar.gz, estrai in ./bin/piper/
-
-# 4. Scarica voce Piper
-mkdir -p models/piper
-wget -O models/piper/en_US-lessac-high.onnx \
-  https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx
-wget -O models/piper/en_US-lessac-high.onnx.json \
-  https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx.json
-
-# 5. Avvia Ollama (opzionale, per NLU fallback)
-ollama pull mistral
-
-# 6. In X-Plane: Settings > Net Connections > Data > abilita UDP output su 127.0.0.1:49000
+## Architecture
+```
+[X-Plane 12 Windows] ──UDP 49000──► [Linux Server]
+                                          │
+                                     Whisper STT
+                                     Rules Engine (ICAO)
+                                     Piper TTS
+                                          │
+[Windows Client] ◄──WebSocket 8765────────┘
+   └─ plays WAV audio locally
+   └─ sends mic audio to server
 ```
 
-## Avvio
+---
 
+## Features
+
+- ✅ **Automatic airport detection** from X-Plane GPS coordinates
+- ✅ **ICAO Europe phraseology** — deterministic rules engine, no hallucinations
+- ✅ **ATIS** generated automatically on engine startup
+- ✅ **Proactive ATC** — handoff, frequency changes, vacate runway instructions
+- ✅ **Offline STT** — faster-whisper (Whisper small/medium) on CPU
+- ✅ **Offline TTS** — Piper TTS with VHF radio effect
+- ✅ **NLU fallback** — Ollama + Mistral 7B for free-form pilot speech
+- ✅ **Windows client** — GUI with audio playback and mic input
+- ✅ **Flight phase detection** — PARKED → STARTUP → TAXI → TAKEOFF → DEPARTURE → ENROUTE → APPROACH → LANDING
+
+---
+
+## Supported Airports
+
+| ICAO | Airport |
+|------|---------|
+| LIRF | Roma Fiumicino |
+| LIMC | Milano Malpensa |
+| LIML | Milano Linate |
+| LIPZ | Venezia Marco Polo |
+| LIRN | Napoli Capodichino |
+| LICC | Catania Fontanarossa |
+| EDDF | Francoforte |
+| EGLL | Londra Heathrow |
+| LFPG | Parigi Charles de Gaulle |
+
+Custom airports can be added via `data/airports.csv` and `data/runways.csv`.
+
+---
+
+## Server Requirements
+
+- Linux (tested on Rocky Linux 9)
+- Python 3.11+
+- 4+ vCPU, 8GB+ RAM (16GB recommended for Whisper small)
+- No GPU required
+
+## Client Requirements
+
+- Windows 10/11
+- Python 3.11+
+- `pip install websockets sounddevice numpy`
+
+---
+
+## Server Installation
 ```bash
-python -m linuxatc.main
+# Clone the repo
+git clone https://github.com/rantonet/linuxatc.git /opt/linuxatc
+cd /opt/linuxatc
+
+# Run the installer (Rocky Linux 9)
+chmod +x install.sh
+sudo ./install.sh
 ```
 
-## Struttura
+The installer will:
+1. Install system dependencies (Python 3.11, ffmpeg, portaudio)
+2. Create a dedicated `atc` user
+3. Set up Python virtualenv and pip dependencies
+4. Download Piper TTS binary and voice model
+5. Install and configure Ollama + Mistral 7B
+6. Configure firewall (UDP 49000, TCP 8765)
+7. Install systemd service
 
+---
+
+## Configuration
+
+Edit `/opt/linuxatc/.env`:
+```env
+LATC_AIRPORT_ICAO=LIRF        # Default airport (auto-detected from GPS)
+LATC_AIRCRAFT_CALLSIGN=ITY101
+LATC_ATC_CALLSIGN=Roma Ground
+LATC_WHISPER_MODEL=small      # tiny | base | small | medium
+LATC_OLLAMA_ENABLED=true
+```
+
+---
+
+## Running
+```bash
+# Start the server
+/opt/linuxatc/start.sh
+
+# Or as a systemd service
+systemctl start linuxatc
+systemctl enable linuxatc  # start on boot
+
+# View logs
+journalctl -u linuxatc -f
+```
+
+---
+
+## X-Plane Setup
+
+In X-Plane 12: **Settings > Net Connections > Data**
+
+- Enable **Send network data output**
+- IP: `<your server IP>`
+- Port: `49000`
+
+Enable these data rows:
+
+| Row | Data |
+|-----|------|
+| 3 | Speeds |
+| 17 | Pitch, roll, headings |
+| 20 | Latitude, longitude, altitude |
+| 25 | Throttle commanded |
+| 37 | Engine RPM |
+| 134 | Landing gear |
+
+---
+
+## Windows Client
+```powershell
+# Create virtualenv
+python -m venv venv
+venv\Scripts\activate
+pip install websockets sounddevice numpy
+
+# Run
+python linuxatc_client.py --server ws://<SERVER_IP>:8765
+```
+
+Or create `avvia_atc.bat`:
+```bat
+@echo off
+cd /d %~dp0
+call venv\Scripts\activate
+python linuxatc_client.py --server ws://<SERVER_IP>:8765
+pause
+```
+
+---
+
+## Project Structure
 ```
 linuxatc/
-├── main.py              # Entry point, event loop principale
-├── bridge/
-│   └── xplane.py        # Legge DataRef da X-Plane via UDP
+├── main.py              # Entry point
 ├── core/
-│   ├── state.py         # FlightState — macchina a stati del volo
-│   ├── rules.py         # ICAO phraseology engine (deterministico)
-│   └── nlu.py           # NLU via Ollama (fallback per input libero)
+│   ├── state.py         # Flight state machine
+│   ├── rules.py         # ICAO phraseology engine
+│   ├── nlu.py           # NLU — intent parsing
+│   ├── proactive.py     # Automatic ATC transmissions
+│   └── navdata.py       # Airport and runway database
+├── bridge/
+│   ├── xplane.py        # X-Plane UDP bridge
+│   └── ws_server.py     # WebSocket server
 ├── audio/
-│   ├── stt.py           # Speech-to-text con faster-whisper
-│   └── tts.py           # Text-to-speech con Piper
-├── ui/
-│   └── dashboard.py     # Dashboard minimale (rich/terminal o FastAPI)
-└── config/
-    └── settings.py      # Configurazione centralizzata
+│   ├── stt.py           # Speech-to-text (Whisper)
+│   └── tts.py           # Text-to-speech (Piper)
+├── config/
+│   └── settings.py      # Configuration
+└── ui/
+    └── dashboard.py     # Terminal dashboard
 ```
 
-## Scenari supportati nel prototipo
-
-1. **Startup / Taxi** — richiesta taxi clearance, risposta con via e punto di attesa
-2. **Takeoff** — richiesta autorizzazione decollo, lineup and wait, cleared for takeoff
-3. **Initial contact approach** — contact con avvicinamento, squawk, QNH, altimetro
+---
 
 ## Roadmap
+
+- [ ] Text input in Windows client
+- [ ] Multi-aircraft sequencing
+- [ ] Real METAR data for ATIS
+- [ ] AIRAC CIFP procedure support (SID/STAR)
+- [ ] FAA phraseology support
+- [ ] More European airports
+- [ ] X-Plane native plugin (.xpl)
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE)
+
+---
+
+## Acknowledgements
+
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — Whisper STT
+- [Piper TTS](https://github.com/rhasspy/piper) — Text to speech
+- [Ollama](https://ollama.ai) — Local LLM inference
+
+## Roadmap (ITA)
 
 - [ ] Gestione traffico multiplo (sequencing)
 - [ ] Integrazione NavData (AIRAC) per procedure reali
