@@ -50,6 +50,17 @@ class ATCWebSocketServer:
         self.on_audio_received = on_audio_received
         self._clients: Set = set()
         self._server = None
+        self._atc_speaking_until: float = 0.0  # lockout timestamp
+        self.lockout_seconds: float = 5.0
+
+    def set_atc_speaking(self, duration_s: float = 5.0) -> None:
+        """Chiamato quando ATC inizia a parlare — blocca il microfono."""
+        self._atc_speaking_until = time.time() + duration_s
+        logger.debug("Mic lockout for %.1fs", duration_s)
+
+    @property
+    def mic_locked(self) -> bool:
+        return time.time() < self._atc_speaking_until
 
     async def start(self) -> None:
         if not _WS_AVAILABLE:
@@ -84,6 +95,10 @@ class ATCWebSocketServer:
             self._clients.discard(ws)
 
     async def _handle_audio(self, data: bytes) -> None:
+        # Ignora audio microfono durante lockout
+        if self.mic_locked:
+            logger.debug("Mic locked — audio discarded")
+            return
         if self.on_audio_received and len(data) > 0:
             audio = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
             await self.on_audio_received(audio)
@@ -91,15 +106,29 @@ class ATCWebSocketServer:
     async def _handle_command(self, ws, raw: str) -> None:
         try:
             cmd = json.loads(raw)
-            if cmd.get("action") == "ping":
+            action = cmd.get("action", "")
+            if action == "ping":
                 await self._send_event(ws, "pong", {"timestamp": time.time()})
+            elif action == "text_input":
+                # Testo inviato dal client Windows
+                text = cmd.get("text", "").strip()
+                if text and self.on_audio_received:
+                    await self._handle_text_input(text)
         except json.JSONDecodeError:
             pass
+
+    async def _handle_text_input(self, text: str) -> None:
+        """Gestisce input testuale dal client — bypassa STT."""
+        if hasattr(self, 'on_text_received') and self.on_text_received:
+            await self.on_text_received(text)
 
     async def broadcast_wav(self, raw_pcm: bytes, sample_rate: int = 22050) -> None:
         if not self._clients:
             return
         wav = raw_pcm_to_wav(raw_pcm, sample_rate)
+        # Stima durata audio e attiva lockout
+        duration_s = len(raw_pcm) / 2 / sample_rate
+        self.set_atc_speaking(duration_s + 2.0)  # +2s buffer
         await self._broadcast_binary(wav)
 
     async def broadcast_event(self, event_type: str, data: dict) -> None:
